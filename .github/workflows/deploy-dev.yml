@@ -1,0 +1,35 @@
+name: deploy dev
+
+# Pushing a commit to a devN branch deploys the dev environment of the same name,
+# so a feature can be tried before it is merged.
+
+on:
+  push:
+    branches: ["dev[0-9]*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    # Skipped until the repository is wired to AWS (see the README), so a fork or a
+    # fresh copy shows skipped runs instead of failures.
+    if: vars.DEV_AWS_ROLE_ARN != ''
+    uses: ./.github/workflows/_build-scan-push.yml
+    with:
+      ecr-repository: ${{ vars.DEV_ECR_REPOSITORY }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-role-arn: ${{ vars.DEV_AWS_ROLE_ARN }}
+
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: ${{ github.ref_name }}
+      allowed-ref: ^refs/heads/dev[0-9]+$
+      image: ${{ needs.build.outputs.image }}
+      cluster: ${{ vars.DEV_CLUSTER }}
+      service: ${{ vars.DEV_SERVICE }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-role-arn: ${{ vars.DEV_AWS_ROLE_ARN }}

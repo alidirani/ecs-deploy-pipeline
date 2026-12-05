@@ -1,0 +1,8 @@
+# Accepted vulnerabilities. Each entry needs a reason and an expiry date, so an
+# exception can't outlive the reason for it. Example:
+#
+# vulnerabilities:
+#   - id: CVE-2026-12345
+#     statement: Not reachable; the affected parser is never called. Fix expected upstream.
+#     expired_at: 2027-01-31
+vulnerabilities: []

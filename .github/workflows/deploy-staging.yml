@@ -1,0 +1,42 @@
+name: deploy staging
+
+# Every merge to main deploys staging.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "tests/**"]
+  workflow_dispatch:
+    inputs:
+      break-health-check:
+        description: "Rollback demo: ship an image whose /health fails, and watch it roll back."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    # Skipped until the repository is wired to AWS (see the README), so a fork or a
+    # fresh copy shows skipped runs instead of failures.
+    if: vars.STAGING_AWS_ROLE_ARN != ''
+    uses: ./.github/workflows/_build-scan-push.yml
+    with:
+      ecr-repository: ${{ vars.STAGING_ECR_REPOSITORY }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-role-arn: ${{ vars.STAGING_AWS_ROLE_ARN }}
+      healthy: ${{ inputs.break-health-check && 'false' || 'true' }}
+
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: staging
+      allowed-ref: ^refs/heads/main$
+      image: ${{ needs.build.outputs.image }}
+      cluster: ${{ vars.STAGING_CLUSTER }}
+      service: ${{ vars.STAGING_SERVICE }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-role-arn: ${{ vars.STAGING_AWS_ROLE_ARN }}

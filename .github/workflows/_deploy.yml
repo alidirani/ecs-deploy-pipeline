@@ -1,0 +1,93 @@
+name: deploy
+
+# Reusable: refuses refs that may not deploy to the environment, then deploys an
+# image pinned by digest to one ECS service, verifies it and rolls back on failure.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment to deploy to. Its protection rules apply.
+        type: string
+        required: true
+      allowed-ref:
+        description: Bash regular expression the git ref must match to deploy here.
+        type: string
+        required: true
+      image:
+        description: Image pinned by digest, from _build-scan-push.yml.
+        type: string
+        required: true
+      cluster:
+        description: ECS cluster.
+        type: string
+        required: true
+      service:
+        description: ECS service.
+        type: string
+        required: true
+      container-name:
+        description: Container that gets the new image.
+        type: string
+        default: app
+      aws-region:
+        description: AWS region of the service.
+        type: string
+        required: true
+      aws-role-arn:
+        description: IAM role to assume through GitHub OIDC.
+        type: string
+        required: true
+      timeout-seconds:
+        description: How long to wait for the rollout before rolling back.
+        type: number
+        default: 840
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  guard:
+    name: guard (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse a ref that may not deploy here
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED: ${{ inputs.allowed-ref }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          if [[ ! "$REF" =~ $ALLOWED ]]; then
+            echo "::error::$REF may not deploy to $TARGET (allowed: $ALLOWED)"
+            exit 1
+          fi
+          echo "$REF may deploy to $TARGET."
+
+  deploy:
+    name: deploy (${{ inputs.environment }})
+    needs: guard
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # One deploy per service at a time. A newer one waits; it never cancels a rollout.
+    concurrency:
+      group: deploy-${{ inputs.environment }}-${{ inputs.service }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Deploy, verify, roll back on failure
+        uses: ./actions/ecs-deploy
+        with:
+          cluster: ${{ inputs.cluster }}
+          service: ${{ inputs.service }}
+          container-name: ${{ inputs.container-name }}
+          image: ${{ inputs.image }}
+          timeout-seconds: ${{ inputs.timeout-seconds }}

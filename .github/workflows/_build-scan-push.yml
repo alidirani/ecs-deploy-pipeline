@@ -1,0 +1,107 @@
+name: build, scan, push
+
+# Reusable: builds the image on a native arm64 runner, scans it, and only then
+# pushes it to ECR. Outputs the image pinned by digest, for _deploy.yml.
+
+on:
+  workflow_call:
+    inputs:
+      ecr-repository:
+        description: ECR repository name.
+        type: string
+        required: true
+      aws-region:
+        description: AWS region of the repository.
+        type: string
+        required: true
+      aws-role-arn:
+        description: IAM role to assume through GitHub OIDC.
+        type: string
+        required: true
+      context:
+        description: Docker build context.
+        type: string
+        default: app
+      healthy:
+        description: '"false" builds a deliberately unhealthy image, for the rollback demo.'
+        type: string
+        default: "true"
+    outputs:
+      image:
+        description: The image, pinned by digest (<repository>@sha256:...).
+        value: ${{ jobs.build.outputs.image }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    name: build, scan, push
+    # Native arm64 runner: Graviton images build without emulation.
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    env:
+      REPOSITORY: ${{ inputs.ecr-repository }}
+      # Tags are immutable: one per commit, and the demo's broken image gets its own.
+      TAG: sha-${{ github.sha }}${{ inputs.healthy != 'true' && '-unhealthy' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Reuse the image if this commit was built before
+        id: existing
+        run: |
+          if digest="$(aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$TAG" \
+                --query 'imageDetails[0].imageDigest' --output text 2>/dev/null)"; then
+            echo "Found $REPOSITORY:$TAG ($digest). It is scanned again, not rebuilt."
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        if: steps.existing.outputs.digest == ''
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          CONTEXT: ${{ inputs.context }}
+          HEALTHY: ${{ inputs.healthy }}
+        run: |
+          docker build \
+            --build-arg VERSION="${GITHUB_SHA::12}" \
+            --build-arg HEALTHY="$HEALTHY" \
+            --tag "$REGISTRY/$REPOSITORY:$TAG" \
+            "$CONTEXT"
+
+      - name: Scan (a fixable CRITICAL or HIGH stops the run before anything is pushed)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ steps.ecr.outputs.registry }}/${{ inputs.ecr-repository }}:${{ env.TAG }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          exit-code: "1"
+
+      - name: Push
+        id: push
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          EXISTING: ${{ steps.existing.outputs.digest }}
+        run: |
+          if [[ -n "$EXISTING" ]]; then
+            image="$REGISTRY/$REPOSITORY@$EXISTING"
+          else
+            docker push "$REGISTRY/$REPOSITORY:$TAG"
+            image="$(docker inspect --format '{{index .RepoDigests 0}}' "$REGISTRY/$REPOSITORY:$TAG")"
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Image: \`$image\`" >> "$GITHUB_STEP_SUMMARY"

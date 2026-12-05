@@ -1,0 +1,35 @@
+name: release
+
+# A version tag (v1.2.3) on main deploys prod. The prod environment should
+# require a reviewer, so a person approves every production deploy.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build:
+    # Skipped until the repository is wired to AWS (see the README), so a fork or a
+    # fresh copy shows skipped runs instead of failures.
+    if: vars.PROD_AWS_ROLE_ARN != ''
+    uses: ./.github/workflows/_build-scan-push.yml
+    with:
+      ecr-repository: ${{ vars.PROD_ECR_REPOSITORY }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-role-arn: ${{ vars.PROD_AWS_ROLE_ARN }}
+
+  deploy:
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: prod
+      allowed-ref: ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$
+      image: ${{ needs.build.outputs.image }}
+      cluster: ${{ vars.PROD_CLUSTER }}
+      service: ${{ vars.PROD_SERVICE }}
+      aws-region: ${{ vars.AWS_REGION }}
+      aws-role-arn: ${{ vars.PROD_AWS_ROLE_ARN }}

@@ -1,0 +1,46 @@
+name: ECS deploy with verification and rollback
+description: >-
+  Registers a copy of the live task definition with a new image, deploys it,
+  checks that the running tasks use that exact image digest, and rolls back to
+  the previous task definition if anything fails. Needs AWS credentials, the
+  AWS CLI and jq (both preinstalled on GitHub-hosted runners).
+
+inputs:
+  cluster:
+    description: ECS cluster name or ARN.
+    required: true
+  service:
+    description: ECS service name.
+    required: true
+  container-name:
+    description: Container in the task definition that gets the new image.
+    required: false
+    default: app
+  image:
+    description: Image pinned by digest, <repository>@sha256:<digest>.
+    required: true
+  timeout-seconds:
+    description: How long to wait for the rollout before rolling back.
+    required: false
+    default: "840"
+
+outputs:
+  task-definition-arn:
+    description: The task definition that was deployed.
+    value: ${{ steps.deploy.outputs.task-definition-arn }}
+  rolled-back:
+    description: "true when the deploy failed and the previous version was restored."
+    value: ${{ steps.deploy.outputs.rolled-back }}
+
+runs:
+  using: composite
+  steps:
+    - id: deploy
+      shell: bash
+      env:
+        CLUSTER: ${{ inputs.cluster }}
+        SERVICE: ${{ inputs.service }}
+        CONTAINER_NAME: ${{ inputs.container-name }}
+        IMAGE: ${{ inputs.image }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+      run: '"$GITHUB_ACTION_PATH/deploy.sh"'
